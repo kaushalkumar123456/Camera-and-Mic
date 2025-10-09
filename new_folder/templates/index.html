@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Camera & Mic Upload - Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 20px auto; }
+    button { margin: 6px; padding: 8px 12px; }
+    video { border: 1px solid #ddd; max-width: 100%; }
+    pre { background:#f7f7f7; padding:10px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <h1>Camera & Mic — browser capture and upload</h1>
+
+  <section>
+    <h3>1) Preview & Record</h3>
+    <video id="preview" autoplay playsinline controls></video><br/>
+    <button id="startRec">Start Recording</button>
+    <button id="stopRec" disabled>Stop</button>
+    <span id="status">idle</span>
+  </section>
+
+  <section>
+    <h3>2) Enumerate client devices and register</h3>
+    <button id="enumBtn">Enumerate Devices & Register</button>
+    <pre id="devicesOut"></pre>
+  </section>
+
+  <section>
+    <h3>3) Server-saved uploads</h3>
+    <button id="refreshList">Refresh Server Device List</button>
+    <pre id="listOut"></pre>
+  </section>
+
+<script>
+(async () => {
+  const preview = document.getElementById("preview");
+  const startRec = document.getElementById("startRec");
+  const stopRec = document.getElementById("stopRec");
+  const status = document.getElementById("status");
+  const devicesOut = document.getElementById("devicesOut");
+  const listOut = document.getElementById("listOut");
+  let mediaStream = null;
+  let recorder = null;
+  let chunks = [];
+
+  async function ensureStream() {
+    if (!mediaStream) {
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        preview.srcObject = mediaStream;
+      } catch (e) {
+        alert("Could not get camera/mic: " + e.message);
+        throw e;
+      }
+    }
+    return mediaStream;
+  }
+
+  startRec.addEventListener("click", async () => {
+    try {
+      await ensureStream();
+      chunks = [];
+      const options = { mimeType: 'video/webm; codecs=vp8,opus' };
+      recorder = new MediaRecorder(mediaStream, options);
+      recorder.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      recorder.onstart = () => { status.textContent = "recording..."; startRec.disabled = true; stopRec.disabled = false; };
+      recorder.onstop = async () => {
+        status.textContent = "stopped, uploading...";
+        startRec.disabled = false; stopRec.disabled = true;
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const fd = new FormData();
+        fd.append('file', blob, 'capture.webm');
+        fd.append('device_type', 'video_audio');
+        fd.append('device_name', 'user_capture');
+        // optional: device_index - for browser devices use id
+        const res = await fetch('/upload_media', { method: 'POST', body: fd });
+        const j = await res.json();
+        status.textContent = "uploaded: " + (j.file || JSON.stringify(j));
+        refreshServerList();
+      };
+      recorder.start();
+      // optional auto-stop after 10s
+      // setTimeout(()=> recorder && recorder.state === 'recording' && recorder.stop(), 10000);
+    } catch (e) {
+      console.error(e);
+      status.textContent = "error: " + e.message;
+    }
+  });
+
+  stopRec.addEventListener("click", () => {
+    if (recorder && recorder.state === 'recording') recorder.stop();
+  });
+
+  // enumerate devices and post to server
+  document.getElementById("enumBtn").addEventListener("click", async () => {
+    try {
+      // some browsers require getUserMedia before labels are available
+      try { await ensureStream(); } catch(e) { /* ignore */ }
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      devicesOut.textContent = JSON.stringify(devs, null, 2);
+      // send to server
+      const res = await fetch('/register_devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ devices: devs })
+      });
+      const j = await res.json();
+      devicesOut.textContent += '\n\nserver response:\n' + JSON.stringify(j, null, 2);
+      refreshServerList();
+    } catch (e) {
+      devicesOut.textContent = "Error: " + e.message;
+    }
+  });
+
+  // refresh server-side devices table list
+  async function refreshServerList() {
+    const res = await fetch('/devices');
+    const j = await res.json();
+    listOut.textContent = JSON.stringify(j, null, 2);
+  }
+
+  document.getElementById("refreshList").addEventListener("click", refreshServerList);
+
+  // load initial list
+  refreshServerList();
+
+})();
+</script>
+</body>
+</html>
